@@ -41,6 +41,11 @@ const AuthPage = () => {
 	const [error, setError] = useState("");
 	const [successMessage, setSuccessMessage] = useState("");
 	const [isLoading, setIsLoading] = useState(false);
+	// True while exchanging the `?code=` Supabase appends to the signup
+	// confirmation link (emailRedirectTo points here) for a real session --
+	// shown instead of the form so a just-confirmed user never has to
+	// manually log in right after clicking the email link.
+	const [confirmingEmail, setConfirmingEmail] = useState(false);
 	const router = useRouter();
 	const { setSignupRoleData } = useAuth();
 
@@ -53,6 +58,48 @@ const AuthPage = () => {
 			return () => clearTimeout(timer);
 		}
 	}, [error]);
+
+	// Reads window.location.search directly rather than useSearchParams()
+	// so this page can stay statically rendered (useSearchParams forces a
+	// Suspense boundary / dynamic rendering in the App Router).
+	useEffect(() => {
+		const code = new URLSearchParams(window.location.search).get("code");
+		if (!code) return;
+
+		const confirmAndRedirect = async () => {
+			setConfirmingEmail(true);
+			const { data, error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+
+			if (exchangeError || !data?.user) {
+				setConfirmingEmail(false);
+				setIsSigningUp(false);
+				setError("This confirmation link is invalid or has expired. Please sign in.");
+				return;
+			}
+
+			const { data: userProfile, error: profileError } = await supabase
+				.from("users_profile")
+				.select("role")
+				.eq("id", data.user.id)
+				.single();
+
+			if (profileError && profileError.code !== "PGRST116") {
+				setConfirmingEmail(false);
+				setError("Email confirmed, but we couldn't load your profile. Please sign in.");
+				setIsSigningUp(false);
+				return;
+			}
+
+			if (!userProfile) {
+				router.push("/setup-profile");
+				return;
+			}
+
+			router.push(isAdminRole(userProfile.role) ? "/admin/dashboard" : "/student/home");
+		};
+
+		confirmAndRedirect();
+	}, [router]);
 
 	const handleChange = useCallback((e) => {
 		const { name, value } = e.target;
@@ -204,6 +251,21 @@ const AuthPage = () => {
 	const toForgottenPage = () => {
 		router.push("/authenticate/forgotpassword");
 	};
+
+	if (confirmingEmail) {
+		return (
+			<div className="relative min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 flex items-center justify-center p-4">
+				<motion.div
+					initial={{ opacity: 0, scale: 0.9 }}
+					animate={{ opacity: 1, scale: 1 }}
+					className="bg-white/80 backdrop-blur-xl border border-white/50 rounded-3xl shadow-2xl p-10 text-center max-w-sm w-full">
+					<div className="w-14 h-14 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-5"></div>
+					<h2 className="text-xl font-bold text-gray-800 mb-1">Confirming your email…</h2>
+					<p className="text-gray-600 text-sm">Just a moment while we sign you in.</p>
+				</motion.div>
+			</div>
+		);
+	}
 
 	return (
 		<div className="relative min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100">
