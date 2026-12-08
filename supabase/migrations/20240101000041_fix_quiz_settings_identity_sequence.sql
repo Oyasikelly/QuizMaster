@@ -1,0 +1,13 @@
+-- Fixes a real bug caught by testing on production: quiz_settings.id's
+-- identity sequence (production's schema shape -- see 20240101000037's
+-- note on staging/production diverging here) was never advanced past
+-- the original row's explicit id=1, since inserting an explicit value
+-- into an identity column doesn't automatically bump its sequence. The
+-- very next insert collided with "duplicate key value violates unique
+-- constraint quiz_settings_pkey".
+--
+-- pg_get_serial_sequence resolves the right sequence name regardless of
+-- whether id ends up identity-backed (production) or a plain integer
+-- with a manually created sequence (staging, from 20240101000037) --
+-- safe to run on both.
+select setval(pg_get_serial_sequence('quiz_settings', 'id'), (select max(id) from quiz_settings));

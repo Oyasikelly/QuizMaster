@@ -32,11 +32,26 @@ where org_id is null;
 alter table quiz_settings alter column org_id set not null;
 
 -- id was a fixed single-row key (default 1); let it auto-increment for
--- the new per-org rows admins will create going forward.
-alter table quiz_settings alter column id drop default;
-create sequence if not exists quiz_settings_id_seq owned by quiz_settings.id;
-select setval('quiz_settings_id_seq', greatest((select max(id) from quiz_settings), 1));
-alter table quiz_settings alter column id set default nextval('quiz_settings_id_seq');
+-- the new per-org rows admins will create going forward. Conditional
+-- because staging and production turned out to have diverged here:
+-- staging's id is a plain integer with that fixed default (what the
+-- original 20240101000002 migration actually created), but production's
+-- is already a real Postgres IDENTITY column -- which already
+-- auto-increments on its own and can't have DROP DEFAULT applied to it
+-- (errors with "column is an identity column"). Only run the
+-- sequence-based fix where it's actually needed.
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_name = 'quiz_settings' and column_name = 'id' and is_identity = 'YES'
+  ) then
+    alter table quiz_settings alter column id drop default;
+    create sequence if not exists quiz_settings_id_seq owned by quiz_settings.id;
+    perform setval('quiz_settings_id_seq', greatest((select max(id) from quiz_settings), 1));
+    alter table quiz_settings alter column id set default nextval('quiz_settings_id_seq');
+  end if;
+end $$;
 
 -- One settings row per org, so upserts can target { onConflict: "org_id" }.
 alter table quiz_settings add constraint quiz_settings_org_id_unique unique (org_id);
