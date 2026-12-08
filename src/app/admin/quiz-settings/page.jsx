@@ -19,6 +19,7 @@ import {
 	FaCheck,
 	FaTimes,
 	FaExclamationTriangle,
+	FaBullhorn,
 } from "react-icons/fa";
 
 const withTimeout = (promise, ms) =>
@@ -37,6 +38,10 @@ export default function QuizSettingsAdmin() {
 		start_time: "",
 		end_time: "",
 		practice_mode: false, // New field for practice mode
+		// Forces this org's settings on every descendant org regardless of
+		// their own overrides -- for shared mandatory events (e.g. the
+		// annual Regional Quiz), not everyday use.
+		force_override: false,
 	});
 	const [loading, setLoading] = useState(true);
 	const [loadError, setLoadError] = useState(false);
@@ -94,6 +99,7 @@ export default function QuizSettingsAdmin() {
 				? new Date(data.end_time).toISOString().slice(0, 16)
 				: "",
 			practice_mode: data.practice_mode || false,
+			force_override: data.force_override || false,
 		});
 	};
 
@@ -212,6 +218,15 @@ export default function QuizSettingsAdmin() {
 			}
 		}
 
+		if (settings.force_override && !settings.is_active) {
+			errors.push("Force Regional Override only takes effect while Real Quiz Mode is also enabled.");
+		}
+		if (settings.force_override) {
+			warns.push(
+				"Force Regional Override is ON -- every zone, area, and parish under this organization will use THESE settings instead of their own while it's active. Turn it off once the event ends."
+			);
+		}
+
 		return { errors, warnings: warns };
 	};
 
@@ -243,6 +258,7 @@ export default function QuizSettingsAdmin() {
 						start_time: settings.start_time,
 						end_time: settings.end_time,
 						practice_mode: settings.practice_mode,
+						force_override: settings.force_override,
 					},
 					{ onConflict: "org_id" }
 				)
@@ -408,6 +424,37 @@ export default function QuizSettingsAdmin() {
 									active. When disabled, only real quiz mode is available.
 								</p>
 							</div>
+
+							{/* Force Regional Override -- rare, deliberately set apart */}
+							<div className="bg-amber-50 border-2 border-amber-300 rounded-lg p-4">
+								<label className="flex items-center space-x-3">
+									<input
+										type="checkbox"
+										checked={settings.force_override}
+										onChange={(e) =>
+											setSettings({
+												...settings,
+												force_override: e.target.checked,
+											})
+										}
+										className="w-5 h-5 text-amber-600 bg-gray-100 border-gray-300 rounded focus:ring-amber-500 focus:ring-2"
+									/>
+									<div className="flex items-center gap-2">
+										<FaBullhorn className="text-amber-600" />
+										<span className="font-semibold text-amber-900">
+											Force Regional Override
+										</span>
+									</div>
+								</label>
+								<p className="text-sm text-amber-800 mt-2 ml-8">
+									For a shared, mandatory event only (e.g. the annual Regional
+									Quiz) -- while ON and Real Quiz Mode is active, every zone,
+									area, and parish under {orgName || "this organization"} uses
+									THESE settings instead of their own, even if they've saved a
+									different schedule. Remember to turn it off once the event
+									ends.
+								</p>
+							</div>
 						</div>
 
 						{/* Mode Status Display */}
@@ -453,6 +500,26 @@ export default function QuizSettingsAdmin() {
 													: "bg-red-100 text-red-800"
 											}`}>
 											{settings.practice_mode ? "Enabled" : "Disabled"}
+										</span>
+									</div>
+								</div>
+								<div className="flex items-center justify-between">
+									<span className="text-sm font-medium text-gray-600">
+										Force Regional Override
+									</span>
+									<div className="flex items-center gap-2">
+										{settings.force_override ? (
+											<FaCheck className="text-green-600" />
+										) : (
+											<FaTimes className="text-red-600" />
+										)}
+										<span
+											className={`px-3 py-1 rounded-full text-xs font-semibold ${
+												settings.force_override
+													? "bg-amber-100 text-amber-800"
+													: "bg-red-100 text-red-800"
+											}`}>
+											{settings.force_override ? "ON" : "Off"}
 										</span>
 									</div>
 								</div>
