@@ -43,6 +43,41 @@ export async function getDbRealQuizQuestions(category) {
 	return questions;
 }
 
+// The shared Regional Quiz bank (one pool per category, owned by the
+// Region org itself) -- used only while a force_override quiz_settings
+// window is active (see isForcedRegionalQuizActive in quiz-config.js).
+// A distinct year ("regional") and lesson_key from the normal Real Quiz
+// bucket, so a province's own real-quiz content is never mixed up with
+// the shared regional one, even though both live in the same tables.
+export async function getDbRegionalQuizQuestions(category) {
+	const categoryLower = category.toLowerCase();
+
+	const { data: ay } = await supabase
+		.from("academic_years")
+		.select("id")
+		.eq("category", categoryLower)
+		.eq("year", "regional")
+		.maybeSingle();
+	if (!ay) return null;
+
+	const { data: lesson } = await supabase
+		.from("lessons")
+		.select("id")
+		.eq("academic_year_id", ay.id)
+		.eq("difficulty", "real")
+		.eq("lesson_key", "regional-quiz")
+		.maybeSingle();
+	if (!lesson) return null;
+
+	const { data: questions } = await supabase
+		.from("questions")
+		.select("question, options, type, answer")
+		.eq("lesson_id", lesson.id);
+	if (!questions || questions.length === 0) return null;
+
+	return questions;
+}
+
 export async function getDbPracticeQuestions(category, year, difficulty, lessonKey) {
 	const categoryLower = category.toLowerCase();
 

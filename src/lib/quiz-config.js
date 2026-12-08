@@ -26,6 +26,7 @@ export const getQuizSettingsFromDB = async (supabase) => {
 				startTime: data.start_time,
 				endTime: data.end_time,
 				isActive: data.is_active || false,
+				isForcedRegional: data.force_override || false,
 			},
 			PRACTICE: {
 				time: 30,
@@ -68,6 +69,28 @@ export const isRealQuizActive = async (supabase) => {
 		return now >= startTime && now <= endTime;
 	} catch (error) {
 		console.error("Error checking quiz status:", error);
+		return false;
+	}
+};
+
+// Whether the currently-active real quiz window is a forced regional
+// event (20240101000040) -- true only while BOTH is_active and
+// force_override are set on the settings row actually in effect, and
+// the current time falls within its window. Call sites that need to
+// know which question bank to use should also check isRealQuizActive
+// first; a forced row with is_active off is not currently running.
+export const isForcedRegionalQuizActive = async (supabase) => {
+	try {
+		const settings = await getQuizSettingsFromDB(supabase);
+		if (!settings.REAL_QUIZ.isActive || !settings.REAL_QUIZ.isForcedRegional) return false;
+
+		const now = new Date();
+		const startTime = new Date(settings.REAL_QUIZ.startTime);
+		const endTime = new Date(settings.REAL_QUIZ.endTime);
+
+		return now >= startTime && now <= endTime;
+	} catch (error) {
+		console.error("Error checking regional quiz status:", error);
 		return false;
 	}
 };

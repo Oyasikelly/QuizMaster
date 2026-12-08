@@ -4,9 +4,9 @@ import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../lib/supabase";
 import { FiAward, FiLock, FiAlertCircle } from "react-icons/fi";
-import { isRealQuizActive } from "../lib/quiz-config";
+import { isRealQuizActive, isForcedRegionalQuizActive } from "../lib/quiz-config";
 import { getQuestions } from "../app/actions/getQuestions";
-import { getDbRealQuizQuestions, getDbPracticeQuestions } from "../lib/db-content";
+import { getDbRealQuizQuestions, getDbRegionalQuizQuestions, getDbPracticeQuestions } from "../lib/db-content";
 
 const shuffleArray = (array) => [...array].sort(() => Math.random() - 0.5);
 
@@ -32,6 +32,7 @@ const Quiz = ({ initialQuestions, category }) => {
 	const difficulty = searchParams.get("difficulty") || "";
 	const year = searchParams.get("year") || "";
 	const [isRealQuiz, setIsRealQuiz] = useState(false);
+	const [isForcedRegional, setIsForcedRegional] = useState(false);
 	const [questionsLoading, setQuestionsLoading] = useState(true);
 
 	useEffect(() => {
@@ -39,13 +40,22 @@ const Quiz = ({ initialQuestions, category }) => {
 			try {
 				const isReal = await isRealQuizActive(supabase);
 				setIsRealQuiz(isReal);
+				// A forced regional event (20240101000040) swaps in the
+				// shared Region-wide question bank instead of the student's
+				// own province's real-quiz content, for the duration of that
+				// one event only -- checked only when isReal is already true,
+				// since a forced row with is_active off isn't running.
+				const isRegional = isReal && (await isForcedRegionalQuizActive(supabase));
+				setIsForcedRegional(isRegional);
 
 				// DB-first (Phase 5): try the student's own province's content
 				// via RLS; fall back to the bundled JSON files exactly as
 				// before when nothing's there (the overwhelming majority of
 				// students right now, since org assignment just started).
 				let fetchedQuestions = isReal
-					? await getDbRealQuizQuestions(category)
+					? isRegional
+						? await getDbRegionalQuizQuestions(category)
+						: await getDbRealQuizQuestions(category)
 					: lesson && difficulty
 					? await getDbPracticeQuestions(category, year, difficulty, lesson)
 					: null;
@@ -371,7 +381,15 @@ const Quiz = ({ initialQuestions, category }) => {
 						<h1 className="text-4xl md:text-5xl font-bold bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">
 							{category} Quiz
 						</h1>
-						{isRealQuiz && (
+						{isRealQuiz && isForcedRegional && (
+							<div className="flex items-center gap-2 px-3 py-1 bg-amber-100 border border-amber-300 rounded-full">
+								<FiLock className="text-amber-600 text-sm" />
+								<span className="text-amber-800 text-sm font-semibold">
+									Regional Quiz
+								</span>
+							</div>
+						)}
+						{isRealQuiz && !isForcedRegional && (
 							<div className="flex items-center gap-2 px-3 py-1 bg-red-100 border border-red-300 rounded-full">
 								<FiLock className="text-red-500 text-sm" />
 								<span className="text-red-700 text-sm font-semibold">

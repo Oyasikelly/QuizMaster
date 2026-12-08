@@ -69,6 +69,15 @@ const ContentManagement = () => {
 	const [provinces, setProvinces] = useState([]);
 	const [orgId, setOrgId] = useState(null);
 	const [orgName, setOrgName] = useState("");
+	// The Region org itself -- only relevant for "regional" mode below.
+	// Fetched once; orgId/orgName are temporarily swapped to it while
+	// that mode is active, then restored to whichever province was
+	// selected before, so every other mode's logic can keep using
+	// orgId/orgName exactly as before without threading a second id
+	// through every query in this file.
+	const [regionOrgId, setRegionOrgId] = useState(null);
+	const [savedProvinceOrgId, setSavedProvinceOrgId] = useState(null);
+	const [savedProvinceOrgName, setSavedProvinceOrgName] = useState("");
 
 	const [category, setCategory] = useState("adults");
 
@@ -150,6 +159,18 @@ const ContentManagement = () => {
 				return;
 			}
 			setCurrentUser({ ...user, ...profile });
+
+			// Only a true super_admin (or a legacy admin, which bypasses
+			// scoping entirely) can actually write here -- a province_admin
+			// selecting it would just hit RLS and silently affect zero rows
+			// -- but fetching it is cheap and harmless for anyone else.
+			const { data: regionOrg } = await supabase
+				.from("organizations")
+				.select("id")
+				.eq("level", "region")
+				.limit(1)
+				.maybeSingle();
+			setRegionOrgId(regionOrg?.id || null);
 
 			if (profile.role === "admin" || profile.role === "super_admin") {
 				// Not tied to one province — give them a picker instead of
@@ -288,12 +309,101 @@ const ContentManagement = () => {
 	}, [orgId, category]);
 
 	useEffect(() => {
-		if (mode === "real") {
+		// orgId !== regionOrgId guards against the one render where mode
+		// has already flipped to "real" (switching away from "regional")
+		// but the province-restore effect below hasn't committed yet --
+		// without it, this could momentarily resolve (and upsert-create)
+		// a "real" bucket under the Region org by mistake.
+		if (mode === "real" && orgId !== regionOrgId) {
 			setSelectedLessonId(null);
 			setQuestions([]);
 			resolveRealQuizLesson();
 		}
-	}, [mode, resolveRealQuizLesson]);
+	}, [mode, orgId, regionOrgId, resolveRealQuizLesson]);
+
+	// ---- Regional Quiz: same single-fixed-pool pattern as Real Quiz
+	// above, but always targets the Region org itself (never whichever
+	// province is selected), and a distinct year/lesson_key so it never
+	// collides with any province's own real-quiz bucket. ----
+	useEffect(() => {
+		if (mode === "regional") {
+			setSavedProvinceOrgId(orgId);
+			setSavedProvinceOrgName(orgName);
+			setOrgId(regionOrgId);
+			setOrgName("Region 70 (shared by every province)");
+		} else if (savedProvinceOrgId) {
+			setOrgId(savedProvinceOrgId);
+			setOrgName(savedProvinceOrgName);
+			setSavedProvinceOrgId(null);
+			setSavedProvinceOrgName("");
+		}
+		// orgId/orgName deliberately excluded: this effect's own job is to
+		// change them, so including them would re-fire on every swap.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [mode, regionOrgId]);
+
+	const resolveRegionalQuizLesson = useCallback(async () => {
+		if (!orgId) return;
+
+		let { data: ay } = await supabase
+			.from("academic_years")
+			.select("id")
+			.eq("org_id", orgId)
+			.eq("category", category)
+			.eq("year", "regional")
+			.maybeSingle();
+
+		if (!ay) {
+			const { data: newAy, error: ayError } = await supabase
+				.from("academic_years")
+				.insert({ org_id: orgId, category, year: "regional" })
+				.select("id")
+				.single();
+			if (ayError) {
+				setError(`Couldn't set up Regional Quiz bucket: ${ayError.message}`);
+				return;
+			}
+			ay = newAy;
+		}
+
+		let { data: lesson } = await supabase
+			.from("lessons")
+			.select("id")
+			.eq("academic_year_id", ay.id)
+			.eq("difficulty", "real")
+			.eq("lesson_key", "regional-quiz")
+			.maybeSingle();
+
+		if (!lesson) {
+			const { data: newLesson, error: lessonError } = await supabase
+				.from("lessons")
+				.insert({
+					academic_year_id: ay.id,
+					org_id: orgId,
+					category,
+					difficulty: "real",
+					lesson_key: "regional-quiz",
+					title: `${category} Regional Quiz`,
+				})
+				.select("id")
+				.single();
+			if (lessonError) {
+				setError(`Couldn't set up Regional Quiz bucket: ${lessonError.message}`);
+				return;
+			}
+			lesson = newLesson;
+		}
+
+		setSelectedLessonId(lesson.id);
+	}, [orgId, category]);
+
+	useEffect(() => {
+		if (mode === "regional" && orgId === regionOrgId) {
+			setSelectedLessonId(null);
+			setQuestions([]);
+			resolveRegionalQuizLesson();
+		}
+	}, [mode, orgId, regionOrgId, resolveRegionalQuizLesson]);
 
 	// ---- Practice Entire Year: one fixed pool per org+category+year —
 	// same reasoning as Real Quiz above, except this one still depends
@@ -541,11 +651,11 @@ const ContentManagement = () => {
 	const handleUploadBatch = async () => {
 		if (pendingQuestions.length === 0) return;
 
-		const willReplace = mode === "real" && replaceExisting && questions.length > 0;
+		const willReplace = (mode === "real" || mode === "regional") && replaceExisting && questions.length > 0;
 		const warning = [
 			`You're about to upload ${pendingQuestions.length} question${pendingQuestions.length === 1 ? "" : "s"} to "${orgName}".`,
 			willReplace
-				? `This will also permanently DELETE the existing ${questions.length} Real Quiz question${questions.length === 1 ? "" : "s"} first — that can't be undone.`
+				? `This will also permanently DELETE the existing ${questions.length} ${mode === "regional" ? "Regional" : "Real"} Quiz question${questions.length === 1 ? "" : "s"} first — that can't be undone.`
 				: null,
 			"Once uploaded, students may see these questions right away, and this screen can no longer correct them — only the technical/development team can fix a mistake after this point.",
 			"Make sure every question, option, and answer has been checked. Continue?",
@@ -635,7 +745,7 @@ const ContentManagement = () => {
 					</div>
 				</div>
 
-				{showProvincePicker && provinces.length > 0 && (
+				{showProvincePicker && provinces.length > 0 && mode !== "regional" && (
 					<div className="bg-white rounded-xl shadow p-4 mb-4">
 						<label className="block text-sm font-medium text-gray-700 mb-2">Province</label>
 						<select
@@ -704,6 +814,15 @@ const ContentManagement = () => {
 						}`}>
 						Real Quiz
 					</button>
+					{showProvincePicker && (
+						<button
+							onClick={() => setMode("regional")}
+							className={`px-4 py-2 rounded-lg font-medium text-sm transition-colors ${
+								mode === "regional" ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200"
+							}`}>
+							Regional Quiz
+						</button>
+					)}
 				</div>
 
 				{mode === "practiceYear" && (
@@ -716,8 +835,17 @@ const ContentManagement = () => {
 						One shared question pool for the official timed quiz in this category — no years or lessons here, just the question list on the right.
 					</div>
 				)}
+				{mode === "regional" && (
+					<div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-3 mb-4 text-sm">
+						One shared question pool for the annual Regional Quiz — owned by Region 70, used by every province's students instead of their own real-quiz content while a Force Regional Override window is active (set that up in Quiz Settings). No province selection here; this always targets the whole region.
+					</div>
+				)}
 
 				<div className={`grid grid-cols-1 gap-4 ${mode === "lessons" ? "md:grid-cols-3" : mode === "practiceYear" ? "md:grid-cols-2" : "md:grid-cols-1 max-w-2xl"}`}>
+					{/* "real" and "regional" are both single auto-resolved pools
+					    (see their resolver functions above) -- no years/lessons
+					    columns, just the Questions panel, same as the grid class
+					    above already accounts for via its final else branch. */}
 					{(mode === "lessons" || mode === "practiceYear") && (
 					<>
 					{/* Academic Years */}
@@ -850,11 +978,13 @@ const ContentManagement = () => {
 						<h3 className="font-semibold text-gray-800 mb-3">
 							{mode === "real"
 								? `Uploaded Real Quiz Questions — ${CATEGORIES.find((c) => c.value === category)?.label}`
+								: mode === "regional"
+								? `Uploaded Regional Quiz Questions — ${CATEGORIES.find((c) => c.value === category)?.label}`
 								: `Uploaded Questions (${questions.length})`}
 						</h3>
 						{!selectedLessonId ? (
 							<p className="text-sm text-gray-400">
-								{mode === "real" ? "Setting up..." : "Select a lesson first."}
+								{mode === "real" || mode === "regional" ? "Setting up..." : "Select a lesson first."}
 							</p>
 						) : (
 							<>
@@ -1059,7 +1189,7 @@ const ContentManagement = () => {
 								</div>
 
 								<div className="border-t pt-3 mt-3">
-									{mode === "real" && questions.length > 0 && (
+									{(mode === "real" || mode === "regional") && questions.length > 0 && (
 										<div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 mb-2">
 											<label className="flex items-start gap-2 text-xs text-amber-800 cursor-pointer">
 												<input
@@ -1069,7 +1199,7 @@ const ContentManagement = () => {
 													className="mt-0.5"
 												/>
 												<span>
-													<strong>This Real Quiz pool already has {questions.length} question{questions.length === 1 ? "" : "s"}.</strong>{" "}
+													<strong>This {mode === "regional" ? "Regional" : "Real"} Quiz pool already has {questions.length} question{questions.length === 1 ? "" : "s"}.</strong>{" "}
 													By default, uploading <strong>adds</strong> to them, not replaces them — check this box
 													to delete the existing {questions.length} first when you upload (e.g. a brand new quarter's quiz).
 												</span>
@@ -1158,13 +1288,13 @@ const ContentManagement = () => {
 										onClick={handleUploadBatch}
 										disabled={uploadBusy || pendingQuestions.length === 0}
 										className={`w-full px-3 py-1.5 text-white rounded-lg text-sm font-medium disabled:opacity-50 ${
-											mode === "real" && replaceExisting
+											(mode === "real" || mode === "regional") && replaceExisting
 												? "bg-red-600 hover:bg-red-700"
 												: "bg-green-600 hover:bg-green-700"
 										}`}>
 										{uploadBusy
 											? "Uploading..."
-											: mode === "real" && replaceExisting
+											: (mode === "real" || mode === "regional") && replaceExisting
 											? `Replace & Upload ${pendingQuestions.length} Question${pendingQuestions.length === 1 ? "" : "s"}`
 											: `Upload ${pendingQuestions.length} Question${pendingQuestions.length === 1 ? "" : "s"}`}
 									</button>
