@@ -10,24 +10,14 @@ export const QUIZ_CONFIG = {
 // Get quiz settings from database
 export const getQuizSettingsFromDB = async (supabase) => {
 	try {
-		console.log("🔍 Fetching quiz settings from database...");
-		console.log(
-			"🔍 Supabase client:",
-			supabase ? "Available" : "Not available"
-		);
+		// Province-scoped (20240101000037): returns whichever row actually
+		// applies to the signed-in viewer's own org, or its nearest
+		// ancestor -- never another province's unrelated settings.
+		const { data: rows, error } = await supabase.rpc("my_effective_quiz_settings");
 
-		const { data, error } = await supabase
-			.from("quiz_settings")
-			.select("*")
-			.single();
-
-		console.log(data);
-		if (error) {
-			console.error("❌ Database error:", error);
-			throw error;
-		}
-
-		console.log("📊 Quiz settings from database:", data);
+		if (error) throw error;
+		const data = rows?.[0];
+		if (!data) throw new Error("No quiz settings found for this org or its ancestors.");
 
 		const settings = {
 			REAL_QUIZ: {
@@ -44,7 +34,6 @@ export const getQuizSettingsFromDB = async (supabase) => {
 			},
 		};
 
-		console.log("📋 Processed settings:", settings);
 		return settings;
 	} catch (error) {
 		console.error("Error loading quiz settings:", error);
@@ -69,27 +58,14 @@ export const getQuizSettingsFromDB = async (supabase) => {
 // Check if real quiz is currently active
 export const isRealQuizActive = async (supabase) => {
 	try {
-		console.log("🔍 Checking if real quiz is active...");
 		const settings = await getQuizSettingsFromDB(supabase);
-
-		console.log("🎯 Quiz active setting:", settings.REAL_QUIZ.isActive);
-		if (!settings.REAL_QUIZ.isActive) {
-			console.log("❌ Quiz is not active in database");
-			return false;
-		}
+		if (!settings.REAL_QUIZ.isActive) return false;
 
 		const now = new Date();
 		const startTime = new Date(settings.REAL_QUIZ.startTime);
 		const endTime = new Date(settings.REAL_QUIZ.endTime);
 
-		console.log("🕐 Current time:", now.toISOString());
-		console.log("📅 Start time:", startTime.toISOString());
-		console.log("📅 End time:", endTime.toISOString());
-
-		const isInRange = now >= startTime && now <= endTime;
-		console.log("⏰ Is current time in quiz range:", isInRange);
-
-		return isInRange;
+		return now >= startTime && now <= endTime;
 	} catch (error) {
 		console.error("Error checking quiz status:", error);
 		return false;

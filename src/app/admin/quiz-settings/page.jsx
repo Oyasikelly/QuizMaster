@@ -44,6 +44,13 @@ export default function QuizSettingsAdmin() {
 	const [message, setMessage] = useState("");
 	const [currentUser, setCurrentUser] = useState(null);
 	const [orgName, setOrgName] = useState("");
+	// True when the admin's own org has no settings row of its own yet and
+	// the form was pre-filled from whatever ancestor (province/region) it
+	// currently inherits -- saving creates this org's own override rather
+	// than editing the ancestor's row, so this needs to be visible.
+	const [inheritedFrom, setInheritedFrom] = useState(null);
+	const [inheritedFromName, setInheritedFromName] = useState("");
+	const [warnings, setWarnings] = useState([]);
 	const router = useRouter();
 
 	const loadUser = async () => {
@@ -72,35 +79,68 @@ export default function QuizSettingsAdmin() {
 				.maybeSingle();
 			setOrgName(org?.name || "");
 		}
+		return profile;
 	};
 
-	const loadSettings = async () => {
+	const applySettingsData = (data) => {
+		setSettings({
+			is_active: data.is_active || false,
+			time: data.time || 60,
+			questions: data.questions || 100,
+			start_time: data.start_time
+				? new Date(data.start_time).toISOString().slice(0, 16)
+				: "",
+			end_time: data.end_time
+				? new Date(data.end_time).toISOString().slice(0, 16)
+				: "",
+			practice_mode: data.practice_mode || false,
+		});
+	};
+
+	const loadSettings = async (orgId) => {
 		setLoading(true);
 		setLoadError(false);
 		try {
-			const { data, error } = await withTimeout(
-				supabase.from("quiz_settings").select("*").single(),
-				10000
-			);
-
-			if (error) {
-				console.error("Error loading settings:", error);
+			if (!orgId) {
+				setLoading(false);
 				return;
 			}
 
-			if (data) {
-				setSettings({
-					is_active: data.is_active || false,
-					time: data.time || 60,
-					questions: data.questions || 100,
-					start_time: data.start_time
-						? new Date(data.start_time).toISOString().slice(0, 16)
-						: "",
-					end_time: data.end_time
-						? new Date(data.end_time).toISOString().slice(0, 16)
-						: "",
-					practice_mode: data.practice_mode || false,
-				});
+			// This org's own row, scoped (20240101000037) -- editing it must
+			// never silently fall through to another province's settings.
+			const { data: ownRow, error: ownError } = await withTimeout(
+				supabase.from("quiz_settings").select("*").eq("org_id", orgId).maybeSingle(),
+				10000
+			);
+			if (ownError) throw ownError;
+
+			if (ownRow) {
+				setInheritedFrom(null);
+				applySettingsData(ownRow);
+				return;
+			}
+
+			// No override of their own yet -- show what's currently in
+			// effect via inheritance as a starting point, but saving will
+			// create this org's own row, not edit the inherited one.
+			const { data: effectiveRows, error: effectiveError } = await withTimeout(
+				supabase.rpc("my_effective_quiz_settings"),
+				10000
+			);
+			if (effectiveError) throw effectiveError;
+
+			const effective = effectiveRows?.[0];
+			if (effective) {
+				setInheritedFrom(effective.org_id);
+				const { data: ancestorOrg } = await supabase
+					.from("organizations")
+					.select("name")
+					.eq("id", effective.org_id)
+					.maybeSingle();
+				setInheritedFromName(ancestorOrg?.name || "an ancestor org");
+				applySettingsData(effective);
+			} else {
+				setInheritedFrom(null);
 			}
 		} catch (err) {
 			console.error("Error:", err);
@@ -117,29 +157,111 @@ export default function QuizSettingsAdmin() {
 	};
 
 	useEffect(() => {
-		loadUser();
-		loadSettings();
+		(async () => {
+			const profile = await loadUser();
+			await loadSettings(profile?.org_id);
+		})();
 	}, []);
 
-	const handleSave = async () => {
-		setSaving(true);
-		setMessage("");
+	// Hard rules (block save) vs. soft warnings (shown, but saveable --
+	// an admin may genuinely mean a window that already started, or a
+	// multi-day event). Returns { errors, warnings }.
+	const validateSettings = () => {
+		const errors = [];
+		const warns = [];
+		const time = Number(settings.time);
+		const questions = Number(settings.questions);
 
+		if (!Number.isFinite(time) || time <= 0) {
+			errors.push("Time limit must be a positive number of minutes.");
+		} else if (time > 480) {
+			errors.push("Time limit over 8 hours (480 minutes) isn't realistic for a single sitting.");
+		}
+
+		if (!Number.isInteger(questions) || questions <= 0) {
+			errors.push("Question count must be a positive whole number.");
+		} else if (questions > 1000) {
+			errors.push("1000+ questions isn't realistic for a single quiz.");
+		}
+
+		if (settings.is_active && (!settings.start_time || !settings.end_time)) {
+			errors.push("Real Quiz Mode is enabled, but Start Time and/or End Time is empty.");
+		}
+
+		if (settings.start_time && settings.end_time) {
+			const start = new Date(settings.start_time);
+			const end = new Date(settings.end_time);
+			const now = new Date();
+
+			if (end <= start) {
+				errors.push("End Time must be after Start Time.");
+			} else {
+				const durationMin = (end - start) / 60000;
+				if (durationMin < 5) {
+					warns.push(`This window is only ${Math.round(durationMin)} minute(s) long -- double-check that's intentional.`);
+				} else if (durationMin > 48 * 60) {
+					warns.push(`This window spans ${(durationMin / 60 / 24).toFixed(1)} days -- unusually long for a real quiz.`);
+				}
+			}
+
+			if (settings.is_active && end < now) {
+				warns.push("End Time is already in the past, but Real Quiz Mode is enabled -- students won't be able to take it.");
+			}
+			if (start.getFullYear() - now.getFullYear() >= 2) {
+				warns.push("Start Time is more than a year out -- check the year wasn't mistyped.");
+			}
+		}
+
+		return { errors, warnings: warns };
+	};
+
+	const handleSave = async () => {
+		setMessage("");
+		setWarnings([]);
+
+		if (!currentUser?.org_id) {
+			setMessage("Error: your account has no assigned organization, so there's nothing to scope these settings to. Contact a super admin.");
+			return;
+		}
+
+		const { errors, warnings: softWarnings } = validateSettings();
+		if (errors.length > 0) {
+			setMessage("Error: " + errors.join(" "));
+			return;
+		}
+
+		setSaving(true);
 		try {
-			const { error } = await supabase.from("quiz_settings").upsert({
-				id: 1, // Assuming single row
-				is_active: settings.is_active,
-				time: settings.time,
-				questions: settings.questions,
-				start_time: settings.start_time,
-				end_time: settings.end_time,
-				practice_mode: settings.practice_mode, // Save practice mode setting
-			});
+			const { data, error } = await supabase
+				.from("quiz_settings")
+				.upsert(
+					{
+						org_id: currentUser.org_id,
+						is_active: settings.is_active,
+						time: settings.time,
+						questions: settings.questions,
+						start_time: settings.start_time,
+						end_time: settings.end_time,
+						practice_mode: settings.practice_mode,
+					},
+					{ onConflict: "org_id" }
+				)
+				.select();
 
 			if (error) {
 				setMessage(`Error: ${error.message}`);
+			} else if (!data || data.length === 0) {
+				// RLS matched zero rows -- looks identical to success unless
+				// checked explicitly (the exact bug this migration fixes).
+				setMessage("Error: save didn't apply -- you may not have permission to edit this organization's settings.");
 			} else {
-				setMessage("Settings saved successfully!");
+				setInheritedFrom(null);
+				setWarnings(softWarnings);
+				setMessage(
+					softWarnings.length > 0
+						? "Settings saved, but see the warnings below."
+						: "Settings saved successfully!"
+				);
 			}
 		} catch (err) {
 			setMessage(`Error: ${err.message}`);
@@ -162,7 +284,7 @@ export default function QuizSettingsAdmin() {
 						We couldn't connect to the server. Please check your internet connection and try again.
 					</p>
 					<button
-						onClick={loadSettings}
+						onClick={() => loadSettings(currentUser?.org_id)}
 						className="w-full px-4 py-3 bg-brand-600 text-white rounded-lg hover:bg-brand-700 transition-colors font-medium">
 						Retry Connection
 					</button>
@@ -201,6 +323,19 @@ export default function QuizSettingsAdmin() {
 						</div>
 					</div>
 				</motion.div>
+
+				<div className="bg-blue-50 border border-blue-200 text-blue-800 rounded-lg p-3 mb-4 text-sm">
+					Managing quiz settings for <strong>{orgName || "your organization"}</strong> only -- other
+					provinces are unaffected.
+				</div>
+
+				{inheritedFrom && (
+					<div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-3 mb-4 text-sm">
+						{orgName || "This organization"} has no settings of its own yet -- showing what's
+						currently inherited from <strong>{inheritedFromName}</strong>. Saving creates your own
+						override instead of changing theirs.
+					</div>
+				)}
 
 				<motion.div
 					initial={{ opacity: 0, y: 20 }}
@@ -409,6 +544,23 @@ export default function QuizSettingsAdmin() {
 										: "bg-green-100 text-green-700 border border-green-200"
 								}`}>
 								{message}
+							</motion.div>
+						)}
+
+						{/* Irregularity Warnings */}
+						{warnings.length > 0 && (
+							<motion.div
+								initial={{ opacity: 0, y: 10 }}
+								animate={{ opacity: 1, y: 0 }}
+								className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 space-y-1">
+								<p className="font-semibold flex items-center gap-2">
+									<FaExclamationTriangle /> Saved, but double-check these:
+								</p>
+								<ul className="list-disc list-inside text-sm">
+									{warnings.map((w, i) => (
+										<li key={i}>{w}</li>
+									))}
+								</ul>
 							</motion.div>
 						)}
 

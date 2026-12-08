@@ -169,6 +169,19 @@ const AuthPage = () => {
 						return;
 					}
 
+					// Supabase doesn't error for signUp() against an existing
+					// CONFIRMED email -- anti-enumeration by design -- it
+					// returns a user object with no error and no new identity
+					// instead, which looked like success here and sent no
+					// actual confirmation email. An empty identities array is
+					// the one reliable signal that nothing was really created.
+					if (data?.user && data.user.identities?.length === 0) {
+						setError("An account with this email already exists. Please sign in instead.");
+						setIsSigningUp(false);
+						setIsLoading(false);
+						return;
+					}
+
 					// Store role information securely in Context API
 					setSignupRoleData(role, adminCode, email);
 
@@ -198,6 +211,16 @@ const AuthPage = () => {
 				}
 
 				try {
+					const { data: lockData } = await supabase.rpc("check_login_lock", { p_email: email });
+					const lock = lockData?.[0];
+					if (lock?.locked) {
+						setError(
+							`Too many failed attempts. Try again after ${new Date(lock.retry_after).toLocaleTimeString()}.`
+						);
+						setIsLoading(false);
+						return;
+					}
+
 					const { data, error: signInError } =
 						await supabase.auth.signInWithPassword({
 							email: email,
@@ -205,10 +228,24 @@ const AuthPage = () => {
 						});
 
 					if (signInError) {
-						setError(signInError.message);
+						const { data: failData } = await supabase.rpc("record_failed_login", { p_email: email });
+						const fail = failData?.[0];
+						if (fail?.locked) {
+							setError(
+								`Too many failed attempts. Try again after ${new Date(fail.retry_after).toLocaleTimeString()}.`
+							);
+						} else {
+							const remaining = fail?.attempts_remaining;
+							setError(
+								signInError.message +
+									(Number.isInteger(remaining) ? ` (${remaining} attempt${remaining === 1 ? "" : "s"} remaining before lockout)` : "")
+							);
+						}
 						setIsLoading(false);
 						return;
 					}
+
+					await supabase.rpc("reset_failed_login");
 
 					// Check if user profile exists
 					const { data: userProfile, error: profileError } = await supabase
