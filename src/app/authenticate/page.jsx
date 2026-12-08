@@ -47,7 +47,7 @@ const AuthPage = () => {
 	// manually log in right after clicking the email link.
 	const [confirmingEmail, setConfirmingEmail] = useState(false);
 	const router = useRouter();
-	const { setSignupRoleData } = useAuth();
+	const { setSignupRoleData, user, userProfile, loading: authLoading } = useAuth();
 
 	// Admin invite code (you can change this or make it environment variable)
 	const ADMIN_INVITE_CODE = process.env.NEXT_PUBLIC_ADMIN_INVITE_CODE;
@@ -58,6 +58,22 @@ const AuthPage = () => {
 			return () => clearTimeout(timer);
 		}
 	}, [error]);
+
+	// Supabase's own session (cookie-backed, refreshed automatically) was
+	// never the problem here -- confirmed via the dashboard that neither
+	// session timebox nor inactivity timeout is set. This page just never
+	// checked it: landing on /authenticate with a still-valid session
+	// (a bookmark, the PWA's start screen, "back" after a few hours) showed
+	// the login form regardless, so every return visit looked exactly like
+	// a forced logout even though nothing had actually expired.
+	useEffect(() => {
+		if (authLoading || !user) return;
+		if (!userProfile) {
+			router.push("/setup-profile");
+			return;
+		}
+		router.push(isAdminRole(userProfile.role) ? "/admin/dashboard" : "/student/home");
+	}, [authLoading, user, userProfile, router]);
 
 	// Reads window.location.search directly rather than useSearchParams()
 	// so this page can stay statically rendered (useSearchParams forces a
@@ -299,6 +315,25 @@ const AuthPage = () => {
 					<div className="w-14 h-14 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-5"></div>
 					<h2 className="text-xl font-bold text-gray-800 mb-1">Confirming your email…</h2>
 					<p className="text-gray-600 text-sm">Just a moment while we sign you in.</p>
+				</motion.div>
+			</div>
+		);
+	}
+
+	// Covers both "still checking whether a session already exists" (avoids
+	// flashing the login form for a split second before redirecting) and
+	// "a session was found, redirecting now" (the effect above owns the
+	// actual router.push -- this just keeps the form hidden while it runs).
+	if (authLoading || user) {
+		return (
+			<div className="relative min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 flex items-center justify-center p-4">
+				<motion.div
+					initial={{ opacity: 0, scale: 0.9 }}
+					animate={{ opacity: 1, scale: 1 }}
+					className="bg-white/80 backdrop-blur-xl border border-white/50 rounded-3xl shadow-2xl p-10 text-center max-w-sm w-full">
+					<div className="w-14 h-14 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-5"></div>
+					<h2 className="text-xl font-bold text-gray-800 mb-1">Welcome back…</h2>
+					<p className="text-gray-600 text-sm">Taking you to your dashboard.</p>
 				</motion.div>
 			</div>
 		);
